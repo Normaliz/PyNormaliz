@@ -1,0 +1,44 @@
+Test the lifetime of the field of a cone over a number field
+============================================================
+
+The field of a cone must live as long as the cone, even when the cone holds
+no element of the field (all its entries are integers). Each case runs in a
+subprocess: a segmentation fault then fails one example instead of killing
+the test run.
+
+>>> import subprocess, sys
+>>> def run(code):
+...     r = subprocess.run([sys.executable, '-c', code],
+...                        capture_output=True, text=True, timeout=300)
+...     print(r.returncode, r.stdout.strip())
+>>> header = '''
+... from PyNormaliz import NmzCone, NmzConeCopy, NmzGetRenfInfo
+... data = ['a^2 - 2', 'a', '[1.41 +/- 0.01]']
+... C = NmzCone(number_field=data, cone=[[1, 0], [0, 1]])
+... '''
+
+A cone with integer entries only:
+
+>>> run(header + 'print(NmzGetRenfInfo(C))')
+0 ('a^2 - 2', '[1.41421356237309504880 +/- 3.22e-21]')
+
+Other fields built and freed in between:
+
+>>> run(header + '''
+... for k in range(3, 400):
+...     D = NmzCone(number_field=['b^2 - %d' % (k*k + 1), 'b',
+...                               '[%r +/- 0.01]' % ((k*k + 1)**.5)],
+...                 cone=[[1, 0], [0, 1]])
+...     del D
+... print(NmzGetRenfInfo(C))
+... ''')
+0 ('a^2 - 2', '[1.41421356237309504880 +/- 3.22e-21]')
+
+A copy outlives the original:
+
+>>> run(header + '''
+... D = NmzConeCopy(C)
+... del C
+... print(NmzGetRenfInfo(D))
+... ''')
+0 ('a^2 - 2', '[1.41421356237309504880 +/- 3.22e-21]')

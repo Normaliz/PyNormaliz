@@ -151,6 +151,29 @@ static PyObject* NumberfieldElementHandler = NULL;
 static PyObject* VectorHandler = NULL;
 static PyObject* MatrixHandler = NULL;
 
+// The handlers are borrowed from the keyword dictionary of a call of
+// NmzResult and must not outlive that call: resets them on every exit of
+// its scope, C++ exceptions included.
+class HandlerReset {
+  public:
+    HandlerReset() { reset(); }
+    ~HandlerReset() { reset(); }
+    HandlerReset(const HandlerReset&) = delete;
+    HandlerReset& operator=(const HandlerReset&) = delete;
+
+  private:
+    static void reset()
+    {
+        RationalHandler = NULL;
+        FloatHandler = NULL;
+#ifdef ENFNORMALIZ
+        NumberfieldElementHandler = NULL;
+#endif
+        VectorHandler = NULL;
+        MatrixHandler = NULL;
+    }
+};
+
 /***************************************************************************
  *
  * Call func on one argument
@@ -222,6 +245,20 @@ static PyObject* StringToPyUnicode(const string &in)
 #endif
 }
 
+// Owns one new reference (possibly NULL) and releases it on every exit of
+// its scope, C++ exceptions included.
+class PyOwnedRef {
+  public:
+    explicit PyOwnedRef(PyObject* obj) : obj_(obj) {}
+    ~PyOwnedRef() { Py_XDECREF(obj_); }
+    PyOwnedRef(const PyOwnedRef&) = delete;
+    PyOwnedRef& operator=(const PyOwnedRef&) = delete;
+    PyObject* get() const { return obj_; }
+
+  private:
+    PyObject* obj_;
+};
+
 // Boolean conversion
 
 static inline PyObject* BoolToPyBool(bool in)
@@ -257,21 +294,21 @@ static bool PyNumberToNmz(PyObject* in, mpq_class& out)
         return true;
     }
     if (PyList_CheckExact(in) || PyTuple_CheckExact(in)) {
-        PyObject* py_num = PySequence_GetItem(in, 0);
-        PyObject* py_denom = PySequence_GetItem(in, 1);
+        PyOwnedRef py_num(PySequence_GetItem(in, 0));
+        PyOwnedRef py_denom(PySequence_GetItem(in, 1));
         mpz_class num;
-        if (!PyNumberToNmz(py_num, num)) {
+        if (!PyNumberToNmz(py_num.get(), num)) {
             return false;
         }
         mpz_class denom;
-        if (!PyNumberToNmz(py_denom, denom)) {
+        if (!PyNumberToNmz(py_denom.get(), denom)) {
             return false;
         }
         out = mpq_class(num, denom);
         return true;
     }
-    PyObject*   in_as_string = PyObject_Str(in);
-    string      s = PyUnicodeToString(in_as_string);
+    PyOwnedRef  in_as_string(PyObject_Str(in));
+    string      s = PyUnicodeToString(in_as_string.get());
     // int         check = out.set_str(s.c_str(), 10);
     libnormaliz::string2coeff(out,s);
 
@@ -296,8 +333,8 @@ static bool PyNumberToNmz(PyObject* in, mpz_class& out)
         out = mpz_class(input_long);
         return true;
     }
-    PyObject*   in_as_string = PyObject_Str(in);
-    string      s = PyUnicodeToString(in_as_string);
+    PyOwnedRef  in_as_string(PyObject_Str(in));
+    string      s = PyUnicodeToString(in_as_string.get());
     out.set_str(s.c_str(), 10);
     return true;
 }
@@ -430,8 +467,8 @@ static bool PyListToNmz(vector< Integer >& out, PyObject* in)
     const int n = PySequence_Size(in);
     out.resize(n);
     for (int i = 0; i < n; ++i) {
-        PyObject* tmp = PySequence_GetItem(in, i);
-        if (!PyNumberToNmz(tmp, out[i]))
+        PyOwnedRef tmp(PySequence_GetItem(in, i));
+        if (!PyNumberToNmz(tmp.get(), out[i]))
             return false;
     }
     return true;
@@ -445,7 +482,8 @@ static bool PyIntMatrixToNmz(vector< vector< Integer > >& out, PyObject* in)
     const int nr = PySequence_Size(in);
     out.resize(nr);
     for (int i = 0; i < nr; ++i) {
-        bool okay = PyListToNmz(out[i], PySequence_GetItem(in, i));
+        PyOwnedRef row(PySequence_GetItem(in, i));
+        bool okay = PyListToNmz(out[i], row.get());
         if (!okay)
             return false;
     }
@@ -463,40 +501,40 @@ static bool prepare_nf_input(vector< vector< NumberFieldElem > >& out,
     const int nr = PySequence_Size(in);
     out.resize(nr);
     for (int i = 0; i < nr; ++i) {
-        PyObject* current_row = PySequence_GetItem(in, i);
-        int       current_length = PySequence_Size(current_row);
+        PyOwnedRef current_row(PySequence_GetItem(in, i));
+        int        current_length = PySequence_Size(current_row.get());
         out[i].resize(current_length);
         for (int j = 0; j < current_length; j++) {
-            PyObject* current_element = PySequence_GetItem(current_row, j);
-            bool      current_res;
+            PyOwnedRef current_element(PySequence_GetItem(current_row.get(), j));
+            bool       current_res;
             NumberFieldElem current_elem;
 
-            if (PyList_CheckExact(current_element) || PyTuple_CheckExact(current_element)) {
+            if (PyList_CheckExact(current_element.get()) || PyTuple_CheckExact(current_element.get())) {
                 vector< mpq_class > current_vector;
-                current_res = PyListToNmz(current_vector, current_element);
+                current_res = PyListToNmz(current_vector, current_element.get());
                 if (!current_res) {
                     return false;
                 }
                 current_elem = NumberFieldElem(*nf, current_vector);
             }
-            if (string_check(current_element)) {
-                current_elem = NumberFieldElem(*nf,PyUnicodeToString(current_element));
+            if (string_check(current_element.get())) {
+                current_elem = NumberFieldElem(*nf,PyUnicodeToString(current_element.get()));
                 // current_elem = PyUnicodeToString(current_element);
             }
-            if (PyFloat_Check(current_element)){
+            if (PyFloat_Check(current_element.get())){
                 throw PyNormalizInputException("Nonintegral numbers must be given as strings");
             }
-            if (PyLong_Check(current_element)) {
+            if (PyLong_Check(current_element.get())) {
                 mpq_class tmp;
-                current_res = PyNumberToNmz(current_element, tmp);
+                current_res = PyNumberToNmz(current_element.get(), tmp);
                 if (!current_res) {
                     return false;
                 }
                 current_elem = tmp;
             }
 #if PY_MAJOR_VERSION < 3
-            if (PyInt_Check(current_element)) {
-                current_elem = PyInt_AsLong(current_element);
+            if (PyInt_Check(current_element.get())) {
+                current_elem = PyInt_AsLong(current_element.get());
             }
 #endif
             out[i][j] = current_elem;
@@ -772,6 +810,9 @@ NmzAutomorphismsToPython(const AutomorphismGroup< Integer >& grp)
             vector<vector<long> > Empty;
             PyList_SetItem(current, 0, NmzMatrixToPyList(Empty));
             PyList_SetItem(current, 1, NmzMatrixToPyList(Empty));
+            // current is already stored at index 4, and PyList_SetItem
+            // steals a reference.
+            Py_INCREF(current);
             PyList_SetItem(list, 5, current);
         }
     }
@@ -824,9 +865,11 @@ NmzFusionDataToPython(const vector<vector<Matrix<Integer> > >& FusData)
  ***************************************************************************/
 
 #ifdef ENFNORMALIZ
+// The capsule owns a reference to the field: Cone::setRenf may keep only a
+// raw pointer to it, and a cone need not hold any element of the field.
 struct NumberFieldCone {
-    const renf_class*              nf;
-    Cone< renf_elem_class >* cone;
+    boost::intrusive_ptr< const renf_class > nf;
+    Cone< renf_elem_class >*                 cone;
 };
 #endif
 
@@ -850,7 +893,7 @@ static void delete_cone_renf(PyObject* cone)
     NumberFieldCone* cone_ptr = reinterpret_cast< NumberFieldCone* >(
         PyCapsule_GetPointer(cone, cone_name_renf));
     delete cone_ptr->cone;
-    // delete cone_ptr->nf;
+    delete cone_ptr;
 }
 #endif
 
@@ -878,7 +921,7 @@ static const renf_class* get_cone_renf_renf(PyObject* cone)
 {
     NumberFieldCone* cone_ptr = reinterpret_cast< NumberFieldCone* >(
         PyCapsule_GetPointer(cone, cone_name_renf));
-    return cone_ptr->nf;
+    return cone_ptr->nf.get();
 }
 #endif
 
@@ -1024,26 +1067,26 @@ static PyObject* _NmzConeIntern(PyObject* kwargs)
     string polynomial;
 
     if (kwargs != NULL) {
-        PyObject* keys = PyDict_Keys(kwargs);
-        PyObject* values = PyDict_Values(kwargs);
-        const int length = PySequence_Size(keys);
+        PyOwnedRef keys(PyDict_Keys(kwargs));
+        PyOwnedRef values(PyDict_Values(kwargs));
+        const int length = PySequence_Size(keys.get());
         for (int i = 0; i < length; i++) {
-            string type_string =
-                PyUnicodeToString(PySequence_GetItem(keys, i));
+            PyOwnedRef key(PySequence_GetItem(keys.get(), i));
+            string type_string = PyUnicodeToString(key.get());
             if (type_string == "CreateAsLongLong") {
                 continue;
             }
-            PyObject* current_value = PySequence_GetItem(values, i);
-            if (current_value == Py_None)
+            PyOwnedRef current_value(PySequence_GetItem(values.get(), i));
+            if (current_value.get() == Py_None)
                 continue;
             if (type_string.compare("polynomial") == 0) {
-                polynomial = PyUnicodeToString(current_value);
+                polynomial = PyUnicodeToString(current_value.get());
                 grading_polynomial = true;
                 continue;
             }
             vector< vector< mpq_class > > Mat;
             try {
-                PyInputToNmz(Mat, current_value);
+                PyInputToNmz(Mat, current_value.get());
             }
             catch (PyNormalizInputException& e) {
                 PyErr_SetString(PyNormaliz_cppError,
@@ -1092,9 +1135,12 @@ static PyObject* _NmzConeIntern_renf(PyObject* kwargs)
 
     // number_field_data contains 3 entries: poly, var, emb
     // All are strings
-    string poly = PyUnicodeToString(PySequence_GetItem(number_field_data, 0));
-    string var = PyUnicodeToString(PySequence_GetItem(number_field_data, 1));
-    string emb = PyUnicodeToString(PySequence_GetItem(number_field_data, 2));
+    PyOwnedRef poly_obj(PySequence_GetItem(number_field_data, 0));
+    PyOwnedRef var_obj(PySequence_GetItem(number_field_data, 1));
+    PyOwnedRef emb_obj(PySequence_GetItem(number_field_data, 2));
+    string poly = PyUnicodeToString(poly_obj.get());
+    string var = PyUnicodeToString(var_obj.get());
+    string emb = PyUnicodeToString(emb_obj.get());
     // boost::intrusive_ptr<const renf_class>* renf = new boost::intrusive_ptr<const renf_class>;
     boost::intrusive_ptr<const renf_class> renf = renf_class::make(poly, var, emb);
     const renf_class* my_renf = renf.get();
@@ -1106,20 +1152,20 @@ static PyObject* _NmzConeIntern_renf(PyObject* kwargs)
        be owned by the cone constructor */
     // PyDict_DelItemString(kwargs,"number_field");
     if (kwargs != NULL) {
-        PyObject* keys = PyDict_Keys(kwargs);
-        PyObject* values = PyDict_Values(kwargs);
-        const int length = PySequence_Size(keys);
+        PyOwnedRef keys(PyDict_Keys(kwargs));
+        PyOwnedRef values(PyDict_Values(kwargs));
+        const int length = PySequence_Size(keys.get());
         for (int i = 0; i < length; i++) {
-            string type_string =
-                PyUnicodeToString(PySequence_GetItem(keys, i));
+            PyOwnedRef key(PySequence_GetItem(keys.get(), i));
+            string type_string = PyUnicodeToString(key.get());
             if (type_string == "number_field")
                 continue;
-            PyObject* current_value = PySequence_GetItem(values, i);
-            if (current_value == Py_None)
+            PyOwnedRef current_value(PySequence_GetItem(values.get(), i));
+            if (current_value.get() == Py_None)
                 continue;
             vector< vector< renf_elem_class > > Mat;
             try {
-                prepare_nf_input(Mat, current_value, my_renf);
+                prepare_nf_input(Mat, current_value.get(), my_renf);
             }
             catch (PyNormalizInputException& e) {
                 PyErr_SetString(PyNormaliz_cppError,
@@ -1146,8 +1192,8 @@ static PyObject* _NmzConeFromFile(PyObject* kwargs)
 {
 
     static const char* from_file = "file";
-    PyObject* create_from_file = StringToPyUnicode(from_file);
-    PyObject* FileName = PyDict_GetItem(kwargs, create_from_file);
+    PyOwnedRef create_from_file(StringToPyUnicode(from_file));
+    PyObject* FileName = PyDict_GetItem(kwargs, create_from_file.get());
     string project(PyUnicodeToString(FileName));
 
     std::string name_in = project + ".in";
@@ -1183,9 +1229,9 @@ static PyObject* _NmzConeFromFile(PyObject* kwargs)
 #endif
 
     static const char* string_for_long_long = "CreateAsLongLong";
-    PyObject* create_as_long_long = StringToPyUnicode(string_for_long_long);
+    PyOwnedRef create_as_long_long(StringToPyUnicode(string_for_long_long));
 
-    if (PyDict_Contains(kwargs, create_as_long_long) == 1) {
+    if (PyDict_Contains(kwargs, create_as_long_long.get()) == 1) {
         Cone< long long >* C = new Cone< long long >(project);
         PyObject* return_container = pack_cone(C);
         return return_container;
@@ -1213,26 +1259,26 @@ static PyObject* _NmzCone(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     FUNC_BEGIN
     static const char* from_file = "file";
-    PyObject* create_from_file = StringToPyUnicode(from_file);
-    if (kwargs != NULL && PyDict_Contains(kwargs, create_from_file) == 1) {
+    PyOwnedRef create_from_file(StringToPyUnicode(from_file));
+    if (kwargs != NULL && PyDict_Contains(kwargs, create_from_file.get()) == 1) {
         return _NmzConeFromFile(kwargs);
     }
 
     static const char* string_for_long = "CreateAsLongLong";
-    PyObject* create_as_long_long = StringToPyUnicode(string_for_long);
+    PyOwnedRef create_as_long_long(StringToPyUnicode(string_for_long));
 #ifdef ENFNORMALIZ
     static const char* string_for_renf = "number_field";
-    PyObject*          create_as_renf = StringToPyUnicode(string_for_renf);
+    PyOwnedRef         create_as_renf(StringToPyUnicode(string_for_renf));
 #endif
 
-    if (kwargs != NULL && PyDict_Contains(kwargs, create_as_long_long) == 1) {
-        create_as_long_long = PyDict_GetItem(kwargs, create_as_long_long);
-        if (create_as_long_long == Py_True) {
+    if (kwargs != NULL && PyDict_Contains(kwargs, create_as_long_long.get()) == 1) {
+        PyObject* long_long_value = PyDict_GetItem(kwargs, create_as_long_long.get());
+        if (long_long_value == Py_True) {
             return _NmzConeIntern< long long >(kwargs);
         }
     }
 #ifdef ENFNORMALIZ
-    else if (kwargs != NULL && PyDict_Contains(kwargs, create_as_renf) == 1) {
+    else if (kwargs != NULL && PyDict_Contains(kwargs, create_as_renf.get()) == 1) {
         return _NmzConeIntern_renf(kwargs);
     }
 #endif
@@ -1355,44 +1401,45 @@ static PyObject* _NmzCompute(Cone< Integer >* C, PyObject* args)
 
     const int arg_len = PyTuple_Size(args);
 
-    PyObject* to_compute;
+    PyObject*  first_arg = (arg_len == 2) ? PyTuple_GetItem(args, 1) : NULL;
+    const bool given_as_sequence =
+        first_arg != NULL && (PyList_Check(first_arg) || PyTuple_Check(first_arg));
+    if (given_as_sequence)
+        Py_IncRef(first_arg);
+    PyOwnedRef to_compute(given_as_sequence ? first_arg
+                                            : PyList_New(arg_len - 1));
 
-    if (arg_len == 2) {
-        PyObject* first_arg = PyTuple_GetItem(args, 1);
-        if (PyList_Check(first_arg) || PyTuple_Check(first_arg)) {
-            to_compute = first_arg;
-            Py_IncRef(to_compute);
-        }
-        else {
-            to_compute = PyList_New(1);
-            int result = PyList_SetItem(to_compute, 0, first_arg);
+    if (!given_as_sequence) {
+        if (arg_len == 2) {
+            // PyList_SetItem steals a reference, the tuple keeps its own.
+            Py_INCREF(first_arg);
+            int result = PyList_SetItem(to_compute.get(), 0, first_arg);
             if (result != 0) {
                 PyErr_SetString(PyNormaliz_cppError,
                                 "List could not be created");
-                Py_DecRef(to_compute);
                 return NULL;
             }
         }
-    }
-    else {
-        to_compute = PyList_New(arg_len - 1);
-        for (int i = 1; i < arg_len; i++) {
-            PyList_SetItem(to_compute, i-1, PyTuple_GetItem(args, i));
+        else {
+            for (int i = 1; i < arg_len; i++) {
+                PyObject* item = PyTuple_GetItem(args, i);
+                Py_INCREF(item);
+                PyList_SetItem(to_compute.get(), i-1, item);
+            }
         }
     }
 
     ConeProperties propsToCompute;
-    const int      n = PySequence_Size(to_compute);
+    const int      n = PySequence_Size(to_compute.get());
 
     for (int i = 0; i < n; ++i) {
-        PyObject* prop = PySequence_GetItem(to_compute, i);
-        if (!string_check(prop)) {
+        PyOwnedRef prop(PySequence_GetItem(to_compute.get(), i));
+        if (!string_check(prop.get())) {
             PyErr_SetString(PyNormaliz_cppError,
                             "All elements must be strings");
-            Py_DecRef(to_compute);
             return NULL;
         }
-        string prop_str(PyUnicodeToString(prop));
+        string prop_str(PyUnicodeToString(prop.get()));
         propsToCompute.set(libnormaliz::toConeProperty(prop_str));
     }
 
@@ -1400,7 +1447,6 @@ static PyObject* _NmzCompute(Cone< Integer >* C, PyObject* args)
 
     // Cone.compute returns the not computed properties
     // we return a bool, true when everything requested was computed
-    Py_DecRef(to_compute);
     return BoolToPyBool(notComputed.goals().none());
     FUNC_END
 }
@@ -1594,9 +1640,11 @@ PyObject* NmzSetGrading_inner(Cone< renf_elem_class >* cone, PyObject* grad)
 {
     vector< renf_elem_class > grad_renf;
     vector<vector< renf_elem_class> > grad_mat; // a cheap way to convert vectors
-    PyObject*  PyHelpMat = PyList_New(1);     // better: rebuild conversion to renf
-    PyList_SetItem(PyHelpMat, 0, grad);
-    prepare_nf_input(grad_mat, PyHelpMat,cone->getRenf());
+    PyOwnedRef PyHelpMat(PyList_New(1));     // better: rebuild conversion to renf
+    // PyList_SetItem steals a reference, the caller keeps its own.
+    Py_INCREF(grad);
+    PyList_SetItem(PyHelpMat.get(), 0, grad);
+    prepare_nf_input(grad_mat, PyHelpMat.get(),cone->getRenf());
     grad_renf = grad_mat[0];
 
     cone->resetGrading(grad_renf);
@@ -1739,9 +1787,11 @@ PyObject* NmzSetProjectionCoords_inner(Cone< renf_elem_class >* cone, PyObject* 
 {
     vector< renf_elem_class > coords_renf;
     vector<vector< renf_elem_class> > coords_mat; // a cheap way to convert vectors
-    PyObject*  PyHelpMat = PyList_New(1);     // better: rebuild conversion to renf
-    PyList_SetItem(PyHelpMat, 0, coords);
-    prepare_nf_input(coords_mat, PyHelpMat,cone->getRenf());
+    PyOwnedRef PyHelpMat(PyList_New(1));     // better: rebuild conversion to renf
+    // PyList_SetItem steals a reference, the caller keeps its own.
+    Py_INCREF(coords);
+    PyList_SetItem(PyHelpMat.get(), 0, coords);
+    prepare_nf_input(coords_mat, PyHelpMat.get(),cone->getRenf());
     coords_renf = coords_mat[0];
 
     cone->resetProjectionCoords(coords_renf);
@@ -2029,15 +2079,7 @@ static PyObject* _NmzResult(PyObject* self, PyObject* args, PyObject* kwargs)
 
 FUNC_BEGIN
 
-RationalHandler = NULL;
-FloatHandler = NULL;
-
-#ifdef ENFNORMALIZ
-NumberfieldElementHandler = NULL;
-#endif
-
-VectorHandler = NULL;
-MatrixHandler = NULL;
+    HandlerReset handler_reset;
 
     if(PyTuple_Size(args)!=2){
         PyErr_SetString(PyNormaliz_cppError, "Exactly one computation goal required for NmzResult");
@@ -2087,13 +2129,6 @@ MatrixHandler = NULL;
             reinterpret_cast< const void* >(get_cone_renf_renf(cone)));
     }
 #endif
-
-    RationalHandler = NULL;
-#ifdef ENFNORMALIZ
-    NumberfieldElementHandler = NULL;
-#endif
-    VectorHandler = NULL;
-    MatrixHandler = NULL;
 
     return result;
 
@@ -3006,11 +3041,16 @@ static PyObject* NmzGetRenfInfo(PyObject* self, PyObject* args)
     }
 
     const renf_class* renf = get_cone_renf_renf(cone_py);
-    std::string minpoly_str;
-    minpoly_str = fmpq_poly_get_str_pretty(renf->get_renf()->nf->pol, renf->gen_name().c_str());
-    std::string res1 = arb_get_str(renf->get_renf()->emb, 64, 0);
+    char* minpoly_c_str = fmpq_poly_get_str_pretty(renf->renf_t()->nf->pol, renf->gen_name().c_str());
+    std::string minpoly_str = minpoly_c_str;
+    flint_free(minpoly_c_str);
+    char* emb_c_str = arb_get_str(renf->renf_t()->emb, 64, 0);
+    std::string res1 = emb_c_str;
+    flint_free(emb_c_str);
     // long prec = renf->get_renf()->prec;
-    return PyTuple_Pack(2, StringToPyUnicode(minpoly_str), StringToPyUnicode(res1));
+    PyOwnedRef minpoly_py(StringToPyUnicode(minpoly_str));
+    PyOwnedRef res1_py(StringToPyUnicode(res1));
+    return PyTuple_Pack(2, minpoly_py.get(), res1_py.get());
 #else
     return NULL;
 #endif
