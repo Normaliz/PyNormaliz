@@ -106,3 +106,71 @@ tests run before:
 >>> growth = int(result.stdout)
 >>> growth < 4096
 True
+
+Test reference counts of NmzCompute
+===================================
+
+The properties to compute are given as a list, a tuple, a single string or
+several strings. They are built at run time so that they are not shared
+with the code object:
+
+>>> from PyNormaliz import NmzCompute
+>>> C = NmzCone(cone=[[1, 0], [0, 1]])
+>>> p = ''.join(['Hilbert', 'Basis'])
+>>> q = ''.join(['Extreme', 'Rays'])
+>>> before = sys.getrefcount(p)
+>>> for _ in range(10):
+...     _ = NmzCompute(C, [p, q])
+>>> sys.getrefcount(p) - before
+0
+>>> before = sys.getrefcount(p)
+>>> for _ in range(10):
+...     _ = NmzCompute(C, (p, q))
+>>> sys.getrefcount(p) - before
+0
+>>> before = sys.getrefcount(p)
+>>> for _ in range(10):
+...     _ = NmzCompute(C, p)
+>>> sys.getrefcount(p) - before
+0
+>>> before = sys.getrefcount(p)
+>>> for _ in range(10):
+...     _ = NmzCompute(C, p, q)
+>>> sys.getrefcount(p) - before
+0
+
+The handlers of NmzResult
+=========================
+
+A handler is used only during the call of NmzResult that receives it,
+even when that call raises:
+
+>>> from PyNormaliz import NmzResult, NmzGetHilbertSeriesExpansion
+>>> C = NmzCone(cone=[[1, 0], [0, 1]], grading=[[1, 1]])
+>>> NmzCompute(C, ["HilbertSeries"])
+True
+>>> calls = []
+>>> def h(x):
+...     calls.append(x)
+...     return x
+>>> try:
+...     NmzResult(C, "NoSuchProperty", VectorHandler=h)
+... except Exception as e:
+...     print(type(e).__name__)
+NormalizError
+>>> NmzGetHilbertSeriesExpansion(C, 5)
+[1, 2, 3, 4, 5, 6]
+>>> len(calls)
+0
+
+The input automorphisms of a cone given by generators share one list
+between the entries 4 and 5 of the result. It holds one reference for
+each entry, one more than the list at entry 3:
+
+>>> V = [[-1, -1, 1], [-1, 1, 1], [1, -1, 1], [1, 1, 1]]
+>>> C = NmzCone(cone=V)
+>>> A = NmzResult(C, "InputAutomorphisms")
+>>> A[4] is A[5]
+True
+>>> sys.getrefcount(A[4]) - sys.getrefcount(A[3])
+1

@@ -30,3 +30,49 @@ A keyword value:
 ...     del C
 >>> sys.getrefcount(g) - before
 0
+
+Test the functions that take a cone over a number field
+=======================================================
+
+Traced memory over 1000 calls, after one call to warm up. A leak of the
+smallest Python object, about 50 bytes, once per call would add at least
+50000 bytes. The measurement stays within one example:
+
+>>> import tracemalloc
+>>> from PyNormaliz import NmzSetGrading, NmzSetProjectionCoords, NmzGetRenfInfo
+>>> element = [[0, 1], [1, 2]]
+>>> D = NmzCone(number_field=data, cone=[[element, 1], [1, element]])
+>>> def traced_growth(f, n):
+...     f()
+...     tracemalloc.start()
+...     before = tracemalloc.get_traced_memory()[0]
+...     for _ in range(n):
+...         f()
+...     growth = tracemalloc.get_traced_memory()[0] - before
+...     tracemalloc.stop()
+...     return growth
+>>> g = [0, 1]
+>>> growth = traced_growth(lambda: NmzSetGrading(D, g), 1000)
+>>> growth < 1000
+True
+>>> pc = [1, 1]
+>>> growth = traced_growth(lambda: NmzSetProjectionCoords(D, pc), 1000)
+>>> growth < 1000
+True
+>>> growth = traced_growth(lambda: NmzGetRenfInfo(D), 1000)
+>>> growth < 1000
+True
+
+The arguments keep their counts:
+
+>>> before = [sys.getrefcount(g), sys.getrefcount(pc)]
+>>> for _ in range(10):
+...     _ = NmzSetGrading(D, g)
+...     _ = NmzSetProjectionCoords(D, pc)
+>>> [sys.getrefcount(g) - before[0], sys.getrefcount(pc) - before[1]]
+[0, 0]
+
+The value:
+
+>>> NmzGetRenfInfo(D)
+('a^2 - 2', '[1.41421356237309504880 +/- 3.22e-21]')
