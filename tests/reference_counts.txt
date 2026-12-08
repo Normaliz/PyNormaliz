@@ -1,0 +1,108 @@
+Test reference counts of the input of NmzCone
+=============================================
+
+A cone keeps no reference on its input once it is deleted, and building
+cones leaks no Python object.
+
+>>> import sys
+>>> from PyNormaliz import NmzCone
+
+Integer rows:
+
+>>> rows = [[1001, 2000], [1000, 2001], [1001, 2001]]
+>>> before = [sys.getrefcount(r) for r in rows]
+>>> for _ in range(10):
+...     C = NmzCone(inequalities=rows)
+...     del C
+>>> after = [sys.getrefcount(r) for r in rows]
+>>> [a - b for a, b in zip(after, before)]
+[0, 0, 0]
+
+An integer beyond a C long:
+
+>>> big = 10**30
+>>> before = sys.getrefcount(big)
+>>> for _ in range(10):
+...     C = NmzCone(inequalities=[[big, 1], [1, big]])
+...     del C
+>>> sys.getrefcount(big) - before
+0
+
+A rational given as a string, built at run time so that it is not shared
+with the code object:
+
+>>> s = ''.join(['1', '/3'])
+>>> before = sys.getrefcount(s)
+>>> for _ in range(10):
+...     C = NmzCone(inequalities=[[s, 1], [1, s]])
+...     del C
+>>> sys.getrefcount(s) - before
+0
+
+A rational given as a pair:
+
+>>> p = [big, 7]
+>>> before = [sys.getrefcount(p), sys.getrefcount(big)]
+>>> for _ in range(10):
+...     C = NmzCone(inequalities=[[p, 1], [1, 1]])
+...     del C
+>>> [sys.getrefcount(p) - before[0], sys.getrefcount(big) - before[1]]
+[0, 0]
+
+A keyword value:
+
+>>> g = [[0, 1]]
+>>> before = sys.getrefcount(g)
+>>> for _ in range(10):
+...     C = NmzCone(cone=[[1, 0], [0, 1]], grading=g)
+...     del C
+>>> sys.getrefcount(g) - before
+0
+
+Traced memory, which also covers the objects internal to the call. A
+leak of the smallest Python object, about 50 bytes, once per cone would
+add at least 50000 bytes over 1000 cones. The measurement stays within
+one example, so that the objects doctest creates between two examples are
+not counted:
+
+>>> import tracemalloc
+>>> rows = [[1000 + i, 5, 7] for i in range(4)]
+>>> for _ in range(100):
+...     C = NmzCone(inequalities=rows)
+...     del C
+>>> def traced_growth(n):
+...     tracemalloc.start()
+...     before = tracemalloc.get_traced_memory()[0]
+...     for _ in range(n):
+...         C = NmzCone(inequalities=rows)
+...         del C
+...     growth = tracemalloc.get_traced_memory()[0] - before
+...     tracemalloc.stop()
+...     return growth
+>>> growth = traced_growth(1000)
+>>> growth < 1000
+True
+
+Resident memory, in a fresh process so that it does not depend on the
+tests run before:
+
+>>> import subprocess
+>>> CODE = '\n'.join([
+...     'import resource',
+...     'from PyNormaliz import NmzCone',
+...     'def run(n):',
+...     '    for _ in range(n):',
+...     '        C = NmzCone(inequalities=[[1000 + i, 5, 7, 11, 13, 17, 19, 23] for i in range(40)])',
+...     '        del C',
+...     'run(5000)',
+...     'before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss',
+...     'run(15000)',
+...     'print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before)',
+... ])
+>>> result = subprocess.run([sys.executable, '-c', CODE],
+...                         capture_output=True, text=True, timeout=300)
+>>> result.returncode
+0
+>>> growth = int(result.stdout)
+>>> growth < 4096
+True

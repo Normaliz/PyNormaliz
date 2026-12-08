@@ -1,0 +1,32 @@
+Test reference counts of the input of NmzCone over a number field
+=================================================================
+
+A cone over a number field keeps no reference on its input once it is
+deleted. Each cone is deleted before the next one is built.
+
+>>> import sys
+>>> from PyNormaliz import NmzCone
+>>> data = ['a^2 - 2', 'a', '[1.41 +/- 0.01]']
+
+Rows of number field elements:
+
+>>> element = [[0, 1], [1, 2]]
+>>> nf_rows = [[element, 1], [1, element]]
+>>> objects = [element, nf_rows[0], data[0]]
+>>> before = [sys.getrefcount(x) for x in objects]
+>>> for _ in range(10):
+...     C = NmzCone(number_field=data, inequalities=nf_rows)
+...     del C
+>>> after = [sys.getrefcount(x) for x in objects]
+>>> [a - b for a, b in zip(after, before)]
+[0, 0, 0]
+
+A keyword value:
+
+>>> g = [[0, 1]]
+>>> before = sys.getrefcount(g)
+>>> for _ in range(10):
+...     C = NmzCone(number_field=data, cone=[[1, 0], [0, 1]], grading=g)
+...     del C
+>>> sys.getrefcount(g) - before
+0
