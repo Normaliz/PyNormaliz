@@ -865,9 +865,11 @@ NmzFusionDataToPython(const vector<vector<Matrix<Integer> > >& FusData)
  ***************************************************************************/
 
 #ifdef ENFNORMALIZ
+// The capsule owns a reference to the field: Cone::setRenf may keep only a
+// raw pointer to it, and a cone need not hold any element of the field.
 struct NumberFieldCone {
-    const renf_class*              nf;
-    Cone< renf_elem_class >* cone;
+    boost::intrusive_ptr< const renf_class > nf;
+    Cone< renf_elem_class >*                 cone;
 };
 #endif
 
@@ -891,7 +893,7 @@ static void delete_cone_renf(PyObject* cone)
     NumberFieldCone* cone_ptr = reinterpret_cast< NumberFieldCone* >(
         PyCapsule_GetPointer(cone, cone_name_renf));
     delete cone_ptr->cone;
-    // delete cone_ptr->nf;
+    delete cone_ptr;
 }
 #endif
 
@@ -919,7 +921,7 @@ static const renf_class* get_cone_renf_renf(PyObject* cone)
 {
     NumberFieldCone* cone_ptr = reinterpret_cast< NumberFieldCone* >(
         PyCapsule_GetPointer(cone, cone_name_renf));
-    return cone_ptr->nf;
+    return cone_ptr->nf.get();
 }
 #endif
 
